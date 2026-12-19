@@ -3,123 +3,123 @@ name: cnki-paper-hunter
 description: >-
   End-to-end Chinese literature research workflow for CNKI (知网): collects
   topic details, searches and autonomously triages abstracts with
-  cnki-mcp-server, verifies full papers via the built-in browser subagent
-  (HTML reading first to avoid CNKI download referer errors, PDF download
-  fallback with %PDF- validation), filters out irrelevant papers, and delivers
-  only verified suitable papers with a literature_index.md ledger and
-  GB/T 7714-2015 citations. Use whenever the user asks to find, screen, read,
-  download, or organize CNKI papers for a thesis, course design, or research topic.
+  cnki-mcp-server, downloads real full-text PDFs in the background via an
+  external desktop Chrome CDP session (port 9223) with exact title matching,
+  non-false-positive captcha detection, and strict download-event + %PDF-/%%EOF
+  validation (avoiding built-in WebView referer error 01 and truncated HTML
+  trial-read pages), reads full papers to verify relevance honestly, filters
+  out unsuitable papers, and delivers only verified suitable papers with a
+  literature_index.md ledger and GB/T 7714-2015 citations.
 ---
 
-# CNKI Paper Hunter（知网查文献 · AI 自主筛读 · HTML 优先 · 只交付合适文献）
+# CNKI Paper Hunter（知网查文献 · 外部 Chrome CDP 下载真 PDF · 全文核验）
 
-核心原则：**不要把“看标题猜哪篇好”的负担甩给用户。** 默认由 AI 自主检索、初筛、通过 HTML/PDF 核验全文内容、淘汰不合适的，最后把真正合适的文献与证据交付给用户。
+核心原则：**不要把“看标题猜哪篇好”甩给用户，不要用内置 WebView 撞 `来源应用不正确(01)`，不要把 HTML 试读页当全文。**
+默认流程：**AI 自主检索与摘要初筛 → 外部真实 Chrome + CDP（`9223`）后台无感下载真 PDF（事件硬校验）→ 通读/核心章节精读核验 → 淘汰不合适的，只把真正合适的交付给用户。**
 
-**不要跳步，不要编造文献信息，不要绕过验证码或付费墙。**
+**不要跳步，不要编造文献信息，不要绕过真实验证码或付费墙。**
 
 ---
 
 ## Step 0: 前置环境检查
 
 1. 确认 `cnki` MCP 工具已挂载可用（至少能看到 `search_cnki`、`get_paper_detail`、`format_citation`）。
-2. 若 `cnki` MCP 不可用或报错（如模块缺失、空页拦截、HTTP 418）：
-   - 明确停下并提示用户排查 `cnki-mcp-server` 安装与 `NO_PROXY=cnki.net,*.cnki.net`（避免代理/socks5h 拦截）。
-   - **禁止**凭记忆编造论文标题、作者、引用数、摘要或链接。
+2. 若 `cnki` MCP 不可用或报错：明确停下并提示排查 `scripts/setup_cnki_mcp.ps1` 与 `NO_PROXY=cnki.net,*.cnki.net`。
+3. 禁止凭记忆编造论文标题、作者、引用数、摘要、公式、数据或链接。
 
 ---
 
 ## Step 1: 信息采集（极简门禁）
 
-在调用 `search_cnki` 之前，只需确保**课题信息完整**：
+在调用 `search_cnki` 之前，确保**课题信息完整**：
 
-- **必填项**
-  1. **课题 / 研究方向**：课题名称、核心关键词、专业/应用场景、研究方法或目标（如仿真软件、关键变量、对比对象）。若用户只说了模糊方向（如“帮我找几篇机械论文”），先一次性问清再开搜。
-- **可选项（不强求用户填全，有智能默认）**
-  2. **输出 / 保存文件夹**：用于存放 `literature_index.md` 台账以及可能下载的 PDF。
-     - 若用户指定路径，严格按用户路径；
-     - 若用户未指定或说“你定”，默认在当前工作区（或按课题简称新建文件夹如 `E:\论文文献_<课题简称>`）并明确告知用户最终路径。
-  3. **文献偏好**：期刊核心 / 硕博学位论文 / 两者兼顾（默认：两者兼顾，优先高被引核心 + 对口硕博）。
-  4. **核验数量**：默认 AI 初筛后选取 **Top 5～8 篇**进入浏览器全文核验。
-  5. **筛选方式**：默认 **AI 自主优选并核验**；只有当用户明确说“先别读/先别下，列清单给我挑”时，才在 Step 2 后暂停等用户选择。
+- **必填项**：课题名称、核心关键词、专业/应用场景、研究方法或目标（如仿真软件、关键变量、对比对象）。若用户只给了模糊方向，先一次性问清再开搜。
+- **可选项（有智能默认）**：
+  - **保存文件夹**：默认按课题简称建在工作区或 `E:\论文文献_<课题简称>` 并告知用户；
+  - **文献偏好**：默认高被引核心期刊 + 对口硕博学位论文；
+  - **下载/核验数量**：默认由 AI 自主挑选最相关的 **Top 5～8 篇**进入下载与核验（除非用户明确说“先列清单我来挑”）。
 
 ---
 
 ## Step 2: 知网检索与摘要初筛（`cnki-mcp-server`）
 
-1. 根据课题拆解 **2～3 组互补关键词**（精准组合 + 适度放宽），**串行**调用 `search_cnki`（先查 `sort="被引"`，必要时补查 `sort="发表时间"` 获取最新文献），避免并发冲突。
-2. 按标题去重，选出最相关的 **6～12 篇**，逐篇调用 `get_paper_detail` 读取**中文摘要、关键词、作者机构、发表年份、卷期页码、DOI、被引与下载量**。
-3. **空结果或跑偏处理**：
-   - 若结果为空或明显跑偏，自动放宽/替换同义词重搜（最多 **2 轮**）。
-   - 仍无理想结果时，列出实际尝试过的关键词与原因，请用户补充领域术语。
-4. **AI 自主初筛排序**：
-   - 综合「课题目标匹配度 + 研究方法/软件/变量相关性 + 期刊/学校质量 + 被引量/时效性」，选出 **Top 5～8 篇**进入 Step 3 浏览器核验。
-   - 若用户明确要求“先让我挑”，则在此展示简明表格（标明 `仅摘要初筛`）并等待回复后再继续。
+1. 拆解 **2～3 组互补关键词**，**串行**调用 `search_cnki`（先查 `sort="被引"`，必要时补查 `sort="发表时间"`），避免并发冲突。
+2. 按标题去重，挑出最相关的 **6～12 篇**，逐篇调用 `get_paper_detail` 获取**中文摘要、关键词、作者机构、年份、卷期页码、DOI、被引与下载量**。
+3. 若空结果或跑偏，放宽/替换同义词重搜最多 **2 轮**；仍无好结果则汇报尝试过的关键词并请用户补充术语。
+4. AI 自主按相关性、质量与被引选出 **Top 5～8 篇**进入 Step 3 下载。
 
 ---
 
-## Step 3: 内置浏览器核验全文（HTML 优先，PDF 兜底）
+## Step 3: 外部真实 Chrome + CDP 后台无感下载真 PDF（核心）
 
-调用 `browser` subagent（按平台规则默认传 `Model: "flash"`）逐篇核验：
+**不要使用内置 WebView (`browser` subagent) 下载知网 PDF！** 内置浏览器拦截 `window.open` 会导致 `bar.cnki.net` 报 `来源应用不正确(01)`。
 
-### 3.1 防 `来源应用不正确(01)` 会话预热（必做）
-- **先访问 `https://www.cnki.net/`** 建立正常首页会话与 Cookie，再导航到目标论文详情页（或从搜索框进入）。
-- 避免把详情页/下载链接直接当作冷启动 URL 猛开，降低知网来源校验报错率。
+### 3.1 启动独立外部 Chrome（端口 `9223`）
+运行配套脚本（默认复用 `D:\ChromeCNKI` 里的校园网/机构认证，不抢前台焦点、不动鼠标）：
 
-### 3.2 读取顺序（HTML 优先 → PDF 兜底 → 摘要保留）
-1. **第 1 顺位：「HTML 阅读」（推荐主路径）**
-   - 在详情页优先查找并点击 **「HTML 阅读」** 按钮（覆盖绝大多数近几年期刊和部分新学位论文，无需下载大文件、不受下载防盗链影响）。
-   - 在线阅读目录/章节标题、研究对象与方法、仿真/实验参数、核心结论与局限，提取判断是否适合课题的关键证据。
-2. **第 2 顺位：「PDF 下载」（当无 HTML 或 HTML 打不开时）**
-   - 尝试点击 **「PDF 下载」**（避开广告与“整本下载”误点）。
-   - 若下载成功，把文件从浏览器沙盒下载目录搬运到目标文件夹，使用 `scripts/validate_pdf.py`（或手动）完成：
-     - 过滤 Windows 非法字符、重命名为 `年份_第一作者_短标题.pdf`、防重名覆盖；
-     - **强制校验大小 > 10 KB 且文件头为 `%PDF-`**（防止 HTML 报错页错存成 `.pdf`）。
-   - 若目标目录已有同名且有效的本地 PDF，直接跳过下载并沿用。
-3. **异常与兜底规则**
-   - **出现 `来源应用不正确(01)`**：先退回 `https://www.cnki.net/` 刷新会话后重试 **1 次**；仍报错则立即停止死磕，标记为 `仅摘要核验（触发来源校验01，无法在线读/下PDF）`，继续下一篇。
-   - **验证码 / 人机校验**：**绝不尝试绕过**，立即暂停并提示用户在可见浏览器中手动完成，完成后原地继续。
-   - **未登录学校账号 / 校外网络 / 付费墙**：立即暂停说明需要连校园网/VPN 或登录；若用户暂时无法登录，标记 `仅摘要核验（未获全文权限）` 并继续。
-   - **仅 CAJ / 无 HTML 且无 PDF**：标记 `仅 CAJ / 无 HTML 与 PDF`，不伪造已读全文，继续下一篇。
+```powershell
+powershell -ExecutionPolicy Bypass -File "scripts\start_chrome_cnki.ps1" -Port 9223 -UserDataDir "D:\ChromeCNKI" -DownloadDir "<目标PDF目录>"
+```
+
+关键避坑规则：
+- **不要默认用 `9222`**（日常 Chrome 可能已占用且 `/json/version` 返回 404），改用 **`9223`**。
+- 必须用 `Invoke-CimMethod Win32_Process.Create` 启动（脚本已内置），防止终端结束时 Chrome 被 Job Object 杀掉。
+- 连接 CDP 前必须设置 **`NO_PROXY=127.0.0.1,localhost`**，防止本地调试端口被代理劫持。
+- 首次启动前预写 `Default\Preferences`（`prompt_for_download: false`、`always_open_pdf_externally: true`、`default_directory`）。
+
+### 3.2 严格下载与事件硬校验（优先调用 `scripts/download_cnki_cdp.py`）
+
+```powershell
+python "scripts\download_cnki_cdp.py" --title "<完整精确标题>" --dest-dir "<目标PDF目录>" --port 9223 --filename "年份_第一作者_短标题.pdf"
+```
+
+该脚本已固化以下 **全部实测必过规则**：
+1. **搜索框选择器**：必须用 `#txt_search:visible, input.search-input:visible`（切勿用 `input[placeholder*='输入']`，会误中隐藏登录框 `#oauth1-name`）。
+2. **精确标题匹配（禁止盲点首条）**：在 `table.result-table-list td.name a.fz14` 中去标点/空格后做精确匹配。知网默认排序常把同团队姊妹篇排在首位。
+3. **保留完整 `Referer`**：用 `context.expect_page()` 从检索页点击进入详情页，再点下载按钮；**禁止直接 `goto` `bar.cnki.net` 直链**。
+4. **PDF 按钮选择器（兼容期刊 + 硕博）**：
+   `#pdfDown:visible, a[href*='bar.cnki.net']:has-text('PDF下载'):visible`
+   （**关键坑**：硕博学位论文页「PDF下载」按钮的 `id` 居然也叫 `cajDown`，只查 `#pdfDown` 会漏掉所有学位论文！）
+5. **硬性下载成功判定**：必须同时给 `work`、`detail` 和 `context.on("page")` 挂载 `download` 监听，**亲眼捕获 Playwright 的 `download` 事件** → `dl.save_as()` → 校验：
+   - 文件大小 **> 10 KB**；
+   - 文件头 **`raw.startswith(b"%PDF-")`**；
+   - 尾部 2048 字节包含 **`b"%%EOF"`**。
+   - **禁止**仅靠扫描目录变化猜测下载成功！
+6. **无误报验证码检测**：
+   - 知网每页预渲染 `.tencent-captcha-dy__content`（坐标 `y = -1000000` 且父元素 `opacity: 0`）。
+   - 只有 `verify/home` in URL、`安全验证` in title，或 `.tencent-captcha-dy__content` / `.verify-wrap` **宽高 ≥ 180×120、在视口内、且向上遍历所有父元素均可见（无 `display:none`/`visibility:hidden`/`opacity:0`）** 时才判定为真实验证码。
+   - 遇到真实验证码时**立即暂停**，提示用户在桌面 Chrome 手动完成，**绝不尝试绕过**。
+7. **不要依赖 HTML 阅读器试读页**：
+   - `kns.cnki.net/reader/xml?...&loginType=trialRead` 顶栏目录完整，但**正文常在 1.2 节被截断**（提示滑动验证），务必优先下载真实 PDF。
 
 ---
 
-## Step 4: 严格筛选与适度判断
+## Step 4: 全文精读与适用度核验
 
-对每一篇核验过的论文做出明确判定（**必须给出具体证据**）：
+对每一篇成功落盘且校验 `valid_pdf=True` 的真 PDF 进行阅读核验：
 
-- **`核心推荐`**：研究对象、方法/模型、变量/指标与用户课题高度匹配，可直接借鉴框架/参数或作为核心综述文献。
-- **`可作参考`**：部分方向一致（如背景理论、某单一对比方法、结构/参数灵感），可作辅助引用。
-- **`不太合适（已淘汰）`**：表面标题像，但实际对象、方法、工况或结论与用户课题偏差较大，或质量明显不足。
-
-**诚实标注规则（红线）：**
-- 必须明确标出每篇的读取深度：`已读HTML全文` / `已读HTML核心章节` / `已读PDF全文` / `已读PDF核心章节` / `仅摘要核验（附原因）`。
-- 引用具体位置时：PDF 论文同时标 **PDF 页码 + 论文页码**；HTML 论文标注**章节号/小节标题**。
-- 曲线图上未标明数字的数值只能写“约/估算”，严禁编造精确小数。
+- **短篇期刊论文（≤ 15 页）**：完整读取全文文字、关键表格、图注与结论。
+- **长篇学位论文（> 15 页）**：逐篇独立阅读（或派子代理返回结构化笔记），避免多篇长文同时塞爆上下文；重点核查**目录、中英文摘要、方法/仿真建模与参数设置、核心结果对比、结论与展望**，需要看图时按页查看原图。
+- **诚实标注规则（红线）**：
+  - 读取深度必须严格写明：`已读PDF全文` / `已读PDF核心章节` / `仅摘要核验（附原因）`。
+  - 引用具体位置时**同时标注 PDF 页码与论文页码**（如 `PDF 第 24 页 / 论文第 16 页`）。
+  - 未标数字的曲线值只能写“约/估算”，不得编造精确小数。
 
 ---
 
-## Step 5: 只把真正合适的交付给用户 + 维护台账
+## Step 5: 淘汰不合适的 + 只交付真正合适的 + 维护台账
 
-1. **在对话中直接交付精华结果**：
-   - 先用 2～3 行说明漏斗：**共检索去重 X 篇 → 核验 Y 篇 → 淘汰 Z 篇（简述主要淘汰原因）→ 精选出 N 篇合适文献**。
-   - 重点只展开 **`核心推荐` 与 `可作参考`** 的文献，每篇列出：
-     - 标题（可点击知网直达链接）+ 作者/来源/年份 + 被引/下载量
-     - 读取深度 + 适用度评级 + 一句话大白话理由
-     - 核心方法/软件/参数与主要结论（附章节或页码证据）
-     - 对用户课题的**可借鉴点 / 差异与可创新点**
-     - **`GB/T 7714-2015`** 标准引文（通过 `format_citation` 生成或严格按元数据核对）
-   - 若用户需要保存 PDF 存档但部分触发了来源校验，提醒直接点击对应链接在自己浏览器里下载即可。
-2. **在目标文件夹创建或更新 `literature_index.md`**：
-   - 完整记录**全部已核验论文**（包括已淘汰的及淘汰原因，避免下次重复查重），方便随时回查。
+1. **先汇报漏斗**：共检索去重 X 篇 → 摘要初筛 Y 篇 → 成功下载真 PDF 并核验 Z 篇 → 淘汰 W 篇（简述原因）→ 最终精选出 N 篇合适文献。
+2. **只重点展开 `核心推荐` 与 `可作参考`**（每篇附：标题与本地 PDF 链接、作者/来源/年份、被引/下载、读取深度、评级与大白话理由、核心方法/参数/结论证据、可借鉴点与创新切入点、`GB/T 7714-2015` 引文）。
+3. **在目标文件夹维护 `literature_index.md`**：记录全部已核验与已淘汰论文，避免下次重复查重下载。
 
 ---
 
 ## 绝对禁止事项
 
-- 未确认课题方向前直接开搜。
-- 强迫不懂专业的用户在只有标题时手动决定下载哪几篇（除非用户主动要求）。
-- 跳过 `https://www.cnki.net/` 预热就直接猛开下载链接反复撞 `来源应用不正确(01)`。
-- 跳过 `%PDF-` 文件头校验就报告“PDF 下载成功”。
-- 尝试破解、绕过、代点验证码或付费墙。
-- 把“只看了列表/摘要”的内容说成“已读完整篇论文”。
+- 使用内置 WebView 硬下知网 PDF 撞 `来源应用不正确(01)`。
+- 盲点搜索结果第 1 条而不做精确标题匹配。
+- 不挂载 `download` 事件、不校验 `%PDF-` 和 `%%EOF` 就报告下载成功。
+- 仅凭 HTML 试读页顶部目录或详情页摘要冒充“已读全文”。
+- 只查 `[class*="captcha"]` 造成 100% 假验证码误报；或试图绕过真实验证码/付费墙。
 - 静默覆盖用户目录里已有的同名文件。
