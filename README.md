@@ -122,6 +122,7 @@ python ".\scripts\download_cnki_cdp.py" --title "基于虾螯的仿生多胞薄�
 | 误下同团队姊妹篇 | 盲点搜索结果首条 | 在 `table.result-table-list td.name a.fz14` 中去标点/空格**精确匹配标题** |
 | 学位论文找不到 PDF 按钮 | 硕博页「PDF下载」的 `id` 也叫 `cajDown` | 用 `#pdfDown:visible, a[href*='bar.cnki.net']:has-text('PDF下载'):visible` |
 | 100% 误报验证码 | 知网预渲染 `.tencent-captcha-dy__content`（`y=-1000000`, 父元素 `opacity:0`） | 检查宽高≥180×120、在视口内、且向上遍历父元素全部可见 |
+| 未登录 / 非校园网 | 无法自动识别学校权限，跳转 `login.cnki.net` / `fsso.cnki.net` / 登录弹窗 | 返回 `login_required` 并保留 Chrome 窗口，暂停请用户自己登录，完成后回复「已登录，继续」 |
 | 误判下载成功 / 假 PDF | 只扫目录变化或存下 HTML 报错页 | 强制捕获 `download` 事件 + `dl.save_as()` + 校验 `>10KB`、`%PDF-`、`%%EOF` |
 | HTML 阅读器截断 | `trialRead` 在 1.2 节后提示滑动验证 | 优先下载真实 PDF，不把试读页当全文 |
 

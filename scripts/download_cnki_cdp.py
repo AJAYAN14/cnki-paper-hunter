@@ -72,6 +72,41 @@ def unique_path(dest_dir: Path, filename: str) -> Path:
         i += 1
 
 
+LOGIN_URL_KEYWORDS = ("login.cnki.net", "fsso.cnki.net", "passport.cnki.net", "member.cnki.net", "/login")
+LOGIN_TITLE_KEYWORDS = ("用户登录", "机构登录", "校外访问", "CARSI", "统一身份认证")
+PAYWALL_TEXT_JS = r"""
+() => {
+  const txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+  const hit = ['请先登录', '请登录', '机构登录', '校外访问', 'CARSI登录', '购买本文', '充值下载', '余额不足', '没有下载权限'];
+  const modals = document.querySelectorAll('.login-box, .layui-layer, .modal, .dialog, [class*="login-dialog"], [class*="login-modal"]');
+  for (const m of modals) {
+    const r = m.getBoundingClientRect();
+    if (r.width >= 180 && r.height >= 120) {
+      const cs = window.getComputedStyle(m);
+      if (cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity) !== 0) {
+        const mt = m.innerText || '';
+        if (hit.some(k => mt.includes(k))) return true;
+      }
+    }
+  }
+  return false;
+}
+"""
+
+
+def needs_login(page) -> bool:
+    try:
+        url = (page.url or "").lower()
+        title = page.title() or ""
+        if any(k in url for k in LOGIN_URL_KEYWORDS):
+            return True
+        if any(k in title for k in LOGIN_TITLE_KEYWORDS):
+            return True
+        return bool(page.evaluate(PAYWALL_TEXT_JS))
+    except Exception:
+        return False
+
+
 def has_real_captcha(page) -> bool:
     try:
         url = page.url or ""
@@ -126,6 +161,7 @@ def download_one(context, title: str, dest_dir: Path, timeout_sec: int = 35, cus
     attach(work)
 
     detail = None
+    keep_open_for_user = False
     try:
         work.goto(SEARCH_URL, wait_until="domcontentloaded", timeout=30_000)
         work.wait_for_timeout(1200)
@@ -190,7 +226,19 @@ def download_one(context, title: str, dest_dir: Path, timeout_sec: int = 35, cus
             if captured["download"] is not None:
                 break
             if has_real_captcha(detail):
+                keep_open_for_user = True
                 return {"ok": False, "title": title, "reason": "captcha_detected_after_click"}
+            # Check detail page and any newly opened popup tabs for login/paywall redirects
+            for pg in list(context.pages):
+                if needs_login(pg):
+                    keep_open_for_user = True
+                    return {
+                        "ok": False,
+                        "title": title,
+                        "reason": "login_required",
+                        "message": "Detected CNKI login or campus-access prompt. Please log in in the open Chrome window, then tell the AI to continue.",
+                        "login_url": pg.url,
+                    }
             detail.wait_for_timeout(250)
 
         dl = captured["download"]
@@ -233,7 +281,7 @@ def download_one(context, title: str, dest_dir: Path, timeout_sec: int = 35, cus
         except Exception:
             pass
         for pg in (detail, work):
-            if pg is not None:
+            if pg is not None and not keep_open_for_user:
                 try:
                     pg.close()
                 except Exception:

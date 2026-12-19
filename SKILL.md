@@ -88,8 +88,14 @@ python "scripts\download_cnki_cdp.py" --title "<完整精确标题>" --dest-dir 
 6. **无误报验证码检测**：
    - 知网每页预渲染 `.tencent-captcha-dy__content`（坐标 `y = -1000000` 且父元素 `opacity: 0`）。
    - 只有 `verify/home` in URL、`安全验证` in title，或 `.tencent-captcha-dy__content` / `.verify-wrap` **宽高 ≥ 180×120、在视口内、且向上遍历所有父元素均可见（无 `display:none`/`visibility:hidden`/`opacity:0`）** 时才判定为真实验证码。
-   - 遇到真实验证码时**立即暂停**，提示用户在桌面 Chrome 手动完成，**绝不尝试绕过**。
-7. **不要依赖 HTML 阅读器试读页**：
+   - 遇到真实验证码时**立即暂停**（保留 Chrome 窗口），提示用户在桌面 Chrome 手动完成，完成后告诉 AI 继续，**绝不尝试绕过**。
+7. **未登录 / 非校园网检测（必须暂停等待用户）**：
+   - 若用户未使用校园网、没有自动识别学校机构账号，或脚本返回 **`"reason": "login_required"`**（例如跳转 `login.cnki.net` / `fsso.cnki.net` / `CARSI` / 校外访问 / 弹出登录框要求输入学校账号）：
+   - **立即暂停下载流程并保留打开的 Chrome 窗口**（不要关闭标签页）。
+   - 明确提示用户：
+     > 检测到你当前未登录知网学校账号（或未连接校园网/VPN），暂时无法下载 PDF 全文。请你先在打开的 Chrome 窗口里自己输入学校账号信息完成登录（或连上校园网/VPN），**登录完成后回来告诉我“已登录，继续”**，我就接着帮你下载剩余文献。
+   - **绝不向用户索要账号密码，绝不尝试代填或绕过登录/付费墙**；等用户回复已登录后，从断点继续下载。
+8. **不要依赖 HTML 阅读器试读页**：
    - `kns.cnki.net/reader/xml?...&loginType=trialRead` 顶栏目录完整，但**正文常在 1.2 节被截断**（提示滑动验证），务必优先下载真实 PDF。
 
 ---
